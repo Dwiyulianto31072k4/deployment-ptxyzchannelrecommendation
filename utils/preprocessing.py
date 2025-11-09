@@ -1,0 +1,270 @@
+"""
+Data Preprocessing Module
+Handles data cleaning, validation, and feature engineering
+EXACT LOGIC from training notebook
+"""
+
+import pandas as pd
+import numpy as np
+import joblib
+from typing import Dict, Tuple
+import os
+
+class DataPreprocessor:
+    """
+    Comprehensive data preprocessing for lead scoring model
+    Replicates exact preprocessing pipeline from training
+    """
+    
+    def __init__(self, models_dir: str = "models"):
+        """
+        Initialize preprocessor
+        
+        Args:
+            models_dir: Path to directory containing scaler.pkl and label_encoders.pkl
+        """
+        self.models_dir = models_dir
+        self.scaler = None
+        self.label_encoders = None
+        
+        # Define feature groups (from notebook)
+        self.num_cols = [
+            'usia', 'no_of_depend', 'ocpt_code', 'salary', 'obj_tahun',
+            'top', 'principal', 'month_inst', 'grs_dp',
+            'inst_salary_ratio', 'dp_principal_ratio'
+        ]
+        
+        self.cat_cols = [
+            'buss_unit', 'cust_sex', 'marital_stat', 'edu_type',
+            'house_stat', 'cust_kec', 'cust_kel', 'cust_prov',
+            'obj_brand', 'bpkb_same_name', 'age_group',
+            'salary_group', 'contract_stage'
+        ]
+        
+        self.required_base_cols = [
+            'usia', 'no_of_depend', 'ocpt_code', 'salary', 'obj_tahun',
+            'top', 'principal', 'month_inst', 'grs_dp',
+            'buss_unit', 'cust_sex', 'marital_stat', 'edu_type',
+            'house_stat', 'cust_prov', 'obj_brand', 'bpkb_same_name'
+        ]
+        
+    def load_preprocessors(self):
+        """Load saved scaler and label encoders"""
+        scaler_path = os.path.join(self.models_dir, "scaler.pkl")
+        encoders_path = os.path.join(self.models_dir, "label_encoders.pkl")
+        
+        if os.path.exists(scaler_path):
+            self.scaler = joblib.load(scaler_path)
+            print("✅ Scaler loaded")
+        else:
+            raise FileNotFoundError(f"Scaler not found at {scaler_path}")
+        
+        if os.path.exists(encoders_path):
+            self.label_encoders = joblib.load(encoders_path)
+            print("✅ Label encoders loaded")
+        else:
+            raise FileNotFoundError(f"Label encoders not found at {encoders_path}")
+    
+    def validate_data(self, df: pd.DataFrame) -> Dict:
+        """
+        Validate uploaded data structure and quality
+        
+        Returns:
+            dict: Validation results with status and messages
+        """
+        validation_results = {
+            'status': True,
+            'messages': [],
+            'warnings': []
+        }
+        
+        # Check required columns
+        missing_cols = set(self.required_base_cols) - set(df.columns)
+        if missing_cols:
+            validation_results['status'] = False
+            validation_results['messages'].append(
+                f"❌ Missing required columns: {', '.join(missing_cols)}"
+            )
+        
+        # Check data types
+        numeric_expected = ['usia', 'salary', 'principal', 'month_inst', 'grs_dp', 'obj_tahun', 'top', 'ocpt_code']
+        for col in numeric_expected:
+            if col in df.columns:
+                if not pd.api.types.is_numeric_dtype(df[col]):
+                    validation_results['warnings'].append(
+                        f"⚠️ Column '{col}' should be numeric, found {df[col].dtype}"
+                    )
+        
+        # Check missing values
+        missing_pct = (df.isnull().sum() / len(df) * 100).round(2)
+        high_missing = missing_pct[missing_pct > 10]
+        if len(high_missing) > 0:
+            validation_results['warnings'].append(
+                f"⚠️ High missing values (>10%): {dict(high_missing)}"
+            )
+        
+        # Check data range
+        if 'usia' in df.columns:
+            if (df['usia'] < 17).any() or (df['usia'] > 100).any():
+                validation_results['warnings'].append(
+                    "⚠️ Age values outside expected range (17-100)"
+                )
+        
+        return validation_results
+    
+    def preprocess(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Full preprocessing pipeline - EXACT replica from training
+        
+        Args:
+            df: Raw input dataframe
+            
+        Returns:
+            Processed dataframe ready for model inference
+        """
+        df = df.copy()
+        
+        # 1. Feature Engineering (create derived features)
+        df = self._engineer_features(df)
+        
+        # 2. Handle outliers
+        df = self._handle_outliers(df)
+        
+        # 3. Handle missing values (if any)
+        df = self._handle_missing_values(df)
+        
+        # 4. Encode categorical features
+        df = self._encode_features(df)
+        
+        # 5. Scale numerical features
+        df = self._scale_features(df)
+        
+        return df
+    
+    def _engineer_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Create derived features - EXACT from notebook
+        """
+        # Financial ratios
+        if {'month_inst', 'salary'}.issubset(df.columns):
+            df['inst_salary_ratio'] = df['month_inst'] / df['salary']
+            df.loc[~np.isfinite(df['inst_salary_ratio']), 'inst_salary_ratio'] = np.nan
+        
+        if {'grs_dp', 'principal'}.issubset(df.columns):
+            df['dp_principal_ratio'] = df['grs_dp'] / df['principal']
+            df.loc[~np.isfinite(df['dp_principal_ratio']), 'dp_principal_ratio'] = np.nan
+        
+        # Age groups
+        if 'usia' in df.columns:
+            df['age_group'] = pd.cut(
+                df['usia'], 
+                bins=[0, 25, 35, 45, 55, 100],
+                labels=[0, 1, 2, 3, 4],
+                include_lowest=True
+            )
+            df['age_group'] = df['age_group'].astype(int)
+        
+        # Salary groups
+        if 'salary' in df.columns:
+            df['salary_group'] = pd.cut(
+                df['salary'],
+                bins=[0, 3000000, 5000000, 7000000, np.inf],
+                labels=[0, 1, 2, 3],
+                include_lowest=True
+            )
+            df['salary_group'] = df['salary_group'].astype(int)
+        
+        # Contract stage
+        if 'top' in df.columns:
+            df['contract_stage'] = pd.cut(
+                df['top'],
+                bins=[0, 12, 24, 36, np.inf],
+                labels=[0, 1, 2, 3],
+                include_lowest=True
+            )
+            df['contract_stage'] = df['contract_stage'].astype(int)
+        
+        return df
+    
+    def _handle_outliers(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Handle outliers - EXACT from notebook
+        """
+        cols_ratio = ["inst_salary_ratio", "dp_principal_ratio"]
+        cols_money = ["salary", "month_inst", "grs_dp"]
+        
+        # 1. Floor negative values to 0
+        for c in cols_ratio + cols_money:
+            if c in df.columns:
+                df.loc[df[c] < 0, c] = 0
+        
+        # 2. Winsorize at p99 (cap extreme values)
+        for c in cols_money:
+            if c in df.columns:
+                cap = df[c].quantile(0.99)
+                df[c] = np.minimum(df[c], cap)
+        
+        return df
+    
+    def _handle_missing_values(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Handle missing values - simple median/mode imputation
+        """
+        # Numerical: fill with median
+        for col in self.num_cols:
+            if col in df.columns and df[col].isnull().any():
+                df[col].fillna(df[col].median(), inplace=True)
+        
+        # Categorical: fill with mode
+        for col in self.cat_cols:
+            if col in df.columns and df[col].isnull().any():
+                df[col].fillna(df[col].mode()[0] if not df[col].mode().empty else 'UNKNOWN', inplace=True)
+        
+        return df
+    
+    def _encode_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Encode categorical features using saved LabelEncoders
+        """
+        if self.label_encoders is None:
+            raise ValueError("Label encoders not loaded. Call load_preprocessors() first.")
+        
+        for col in self.cat_cols:
+            if col in df.columns and col in self.label_encoders:
+                encoder = self.label_encoders[col]
+                
+                # Handle unseen categories
+                df[col] = df[col].astype(str)
+                unseen_mask = ~df[col].isin(encoder.classes_)
+                
+                if unseen_mask.any():
+                    # Map unseen categories to most frequent class
+                    most_frequent = encoder.classes_[0]
+                    df.loc[unseen_mask, col] = most_frequent
+                    print(f"⚠️ Found {unseen_mask.sum()} unseen categories in '{col}', mapped to '{most_frequent}'")
+                
+                # Transform
+                df[col] = encoder.transform(df[col])
+        
+        return df
+    
+    def _scale_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Scale numerical features using saved StandardScaler
+        """
+        if self.scaler is None:
+            raise ValueError("Scaler not loaded. Call load_preprocessors() first.")
+        
+        # Scale numerical columns
+        num_cols_present = [c for c in self.num_cols if c in df.columns]
+        
+        if num_cols_present:
+            df[num_cols_present] = self.scaler.transform(df[num_cols_present])
+        
+        return df
+    
+    def get_final_features(self) -> list:
+        """
+        Get list of final feature columns for modeling
+        """
+        return self.num_cols + self.cat_cols
