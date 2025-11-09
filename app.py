@@ -174,7 +174,8 @@ def main():
         else:
             st.warning("⚠️ Models not loaded")
             if st.button("🔄 Load Models"):
-                load_models()
+                if load_models():
+                    st.rerun()
         
         st.markdown("---")
         st.caption("© 2025 PT XYZ | v1.0.0")
@@ -283,6 +284,9 @@ def render_getting_started():
         
         **Geographic (3 columns):**
         - `cust_prov`, `cust_kec` (optional), `cust_kel` (optional)
+        
+        **Additional:**
+        - `house_stat`
         """)
     
     # Sample CSV download
@@ -468,10 +472,6 @@ def run_prediction_pipeline(capacity):
         preprocessor = st.session_state.preprocessor
         df_processed = preprocessor.preprocess(df)
         
-        # Get final features
-        final_features = preprocessor.get_final_features()
-        X = df_processed[final_features]
-        
         progress_bar.progress(33)
         status_text.text("✅ Step 1/3: Preprocessing complete")
         
@@ -480,7 +480,8 @@ def run_prediction_pipeline(capacity):
         progress_bar.progress(50)
         
         predictor = st.session_state.predictor
-        results = predictor.predict(X)
+        # Pass all processed features - predictor will select what it needs
+        results = predictor.predict(df_processed)
         
         progress_bar.progress(66)
         status_text.text("✅ Step 2/3: Prediction complete")

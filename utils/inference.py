@@ -1,6 +1,7 @@
 """
 Model Inference Module
 Two-stage XGBoost prediction pipeline
+Features exactly match training notebook
 """
 
 import xgboost as xgb
@@ -15,6 +16,9 @@ class TwoStagePredictor:
     Two-stage prediction system for lead scoring
     Stage 1: Booking Prediction (BOOKING vs NO_BOOKING)
     Stage 2: Channel Recommendation (PHONE vs VISIT)
+    
+    Note: Stage 2 does NOT use booking_proba as feature
+    (as per actual training in notebook)
     """
     
     def __init__(self, models_dir: str = "models"):
@@ -42,8 +46,8 @@ class TwoStagePredictor:
             self.stage1_meta = json.load(f)
         
         print(f"✅ Stage 1 model loaded")
-        print(f"   - Threshold: {self.stage1_meta.get('threshold', 'N/A')}")
-        print(f"   - Features: {len(self.stage1_meta.get('feature_names', []))}")
+        print(f"   Threshold: {self.stage1_meta.get('threshold', 'N/A')}")
+        print(f"   Features: {len(self.stage1_meta.get('feature_names', []))}")
         
         # Load Stage 2
         stage2_path = self.models_dir / "stage2_channel"
@@ -54,55 +58,82 @@ class TwoStagePredictor:
             self.stage2_meta = json.load(f)
         
         print(f"✅ Stage 2 model loaded")
-        print(f"   - Threshold: {self.stage2_meta.get('threshold', 'N/A')}")
-        print(f"   - Features: {len(self.stage2_meta.get('feature_names', []))}")
+        print(f"   Threshold: {self.stage2_meta.get('threshold', 'N/A')}")
+        print(f"   Features: {len(self.stage2_meta.get('feature_names', []))}")
     
     def predict_stage1(self, X: pd.DataFrame) -> np.ndarray:
         """
         Stage 1: Predict booking probability
         
         Args:
-            X: Preprocessed features (24 columns)
+            X: Preprocessed features (all available)
             
         Returns:
             Array of booking probabilities
         """
-        # Validate features
+        # Get expected features from metadata
         expected_features = self.stage1_meta.get('feature_names', [])
-        if expected_features and list(X.columns) != expected_features:
-            print("⚠️ Feature mismatch in Stage 1")
-            print(f"   Expected: {len(expected_features)} features")
-            print(f"   Got: {len(X.columns)} features")
         
-        dmatrix = xgb.DMatrix(X)
+        if not expected_features:
+            raise ValueError("No feature_names found in stage1 metadata")
+        
+        # Add missing features with 0
+        missing_features = set(expected_features) - set(X.columns)
+        if missing_features:
+            print(f"⚠️ Stage 1 - Adding missing features: {missing_features}")
+            X_temp = X.copy()
+            for col in missing_features:
+                X_temp[col] = 0
+        else:
+            X_temp = X
+        
+        # Select and reorder columns to match training EXACTLY
+        X_ordered = X_temp[expected_features].copy()
+        
+        print(f"✅ Stage 1 input: {X_ordered.shape}")
+        print(f"   First 5 features: {list(X_ordered.columns[:5])}")
+        
+        dmatrix = xgb.DMatrix(X_ordered)
         proba = self.stage1_model.predict(dmatrix)
         return proba
     
-    def predict_stage2(self, X: pd.DataFrame, booking_proba: np.ndarray) -> np.ndarray:
+    def predict_stage2(self, X: pd.DataFrame, booking_proba: np.ndarray = None) -> np.ndarray:
         """
         Stage 2: Predict optimal channel (PHONE vs VISIT)
         
         Args:
-            X: Preprocessed features (24 columns)
-            booking_proba: Stage 1 predictions (booking probabilities)
+            X: Preprocessed features (all available)
+            booking_proba: Stage 1 predictions (NOT USED as feature in model)
             
         Returns:
             Array of channel probabilities (probability of VISIT)
         """
-        # Add booking_proba as additional feature
-        X_stage2 = X.copy()
-        X_stage2['booking_proba'] = booking_proba
+        # NOTE: Model was trained WITHOUT booking_proba as feature
+        # So we don't add it here
         
-        # Validate features
+        # Get expected features from metadata
         expected_features = self.stage2_meta.get('feature_names', [])
-        if expected_features:
-            # Reorder columns to match training
-            try:
-                X_stage2 = X_stage2[expected_features]
-            except KeyError as e:
-                print(f"⚠️ Missing features in Stage 2: {e}")
         
-        dmatrix = xgb.DMatrix(X_stage2)
+        if not expected_features:
+            raise ValueError("No feature_names found in stage2 metadata")
+        
+        # Add missing features with 0
+        missing_features = set(expected_features) - set(X.columns)
+        if missing_features:
+            print(f"⚠️ Stage 2 - Adding missing features: {missing_features}")
+            X_temp = X.copy()
+            for col in missing_features:
+                X_temp[col] = 0
+        else:
+            X_temp = X
+        
+        # Select and reorder columns to match training EXACTLY
+        X_ordered = X_temp[expected_features].copy()
+        
+        print(f"✅ Stage 2 input: {X_ordered.shape}")
+        print(f"   First 5 features: {list(X_ordered.columns[:5])}")
+        
+        dmatrix = xgb.DMatrix(X_ordered)
         proba = self.stage2_model.predict(dmatrix)
         return proba
     
@@ -111,24 +142,34 @@ class TwoStagePredictor:
         Full two-stage prediction pipeline
         
         Args:
-            X: Preprocessed feature dataframe (24 columns)
+            X: Preprocessed feature dataframe (all features)
             
         Returns:
             DataFrame with predictions and recommendations
         """
+        print("\n" + "="*60)
+        print("STARTING TWO-STAGE PREDICTION")
+        print("="*60)
+        
         # Stage 1: Booking prediction
+        print("\n🎯 Stage 1: Booking Prediction")
         booking_proba = self.predict_stage1(X)
         
-        # Get threshold from metadata
         threshold_stage1 = self.stage1_meta.get('threshold', 0.5)
         booking_pred = (booking_proba >= threshold_stage1).astype(int)
         
+        print(f"   Threshold: {threshold_stage1:.4f}")
+        print(f"   Predicted BOOKING: {booking_pred.sum():,} ({booking_pred.sum()/len(booking_pred)*100:.1f}%)")
+        
         # Stage 2: Channel recommendation
+        print("\n🎯 Stage 2: Channel Recommendation")
         channel_proba = self.predict_stage2(X, booking_proba)
         
-        # Get threshold from metadata
         threshold_stage2 = self.stage2_meta.get('threshold', 0.5)
         channel_pred = (channel_proba >= threshold_stage2).astype(int)
+        
+        print(f"   Threshold: {threshold_stage2:.4f}")
+        print(f"   Recommended VISIT: {channel_pred.sum():,} ({channel_pred.sum()/len(channel_pred)*100:.1f}%)")
         
         # Create results dataframe
         results = pd.DataFrame({
@@ -153,24 +194,28 @@ class TwoStagePredictor:
             include_lowest=True
         )
         
+        print("\n" + "="*60)
+        print("PREDICTION COMPLETE")
+        print("="*60)
+        print(f"Total customers: {len(results):,}")
+        print(f"HIGH priority: {(results['priority_level']=='HIGH').sum():,}")
+        print(f"MEDIUM priority: {(results['priority_level']=='MEDIUM').sum():,}")
+        print(f"LOW priority: {(results['priority_level']=='LOW').sum():,}")
+        
         return results
     
     def _calculate_priority(self, booking_proba, channel_proba, booking_pred):
         """
         Calculate overall priority score
         
-        Priority logic:
-        - High booking probability = higher priority
-        - VISIT channel = slightly higher priority than PHONE
-        - Non-booking predictions = lower priority
+        Weighted combination:
+        - 70% booking probability
+        - 30% channel probability
+        - Penalty for NO_BOOKING predictions (50% reduction)
         """
-        # Base priority from booking probability (70% weight)
-        priority = booking_proba * 0.7
+        priority = booking_proba * 0.7 + channel_proba * 0.3
         
-        # Add channel consideration (30% weight)
-        priority += channel_proba * 0.3
-        
-        # Penalize non-booking predictions
+        # Apply penalty for customers unlikely to book
         priority = np.where(booking_pred == 0, priority * 0.5, priority)
         
         return priority
@@ -180,11 +225,11 @@ class TwoStagePredictor:
         Get top recommendations based on capacity constraint
         
         Args:
-            results: DataFrame with predictions
-            capacity: Fraction of total customers to follow up (0-1)
+            results: DataFrame from predict()
+            capacity: Fraction of customers to select (0-1)
             
         Returns:
-            Filtered DataFrame with top priority customers
+            Tuple of (filtered_results, summary_dict)
         """
         n = len(results)
         k = int(np.floor(capacity * n))
@@ -196,9 +241,10 @@ class TwoStagePredictor:
         results_sorted['selected_for_execution'] = 0
         results_sorted.loc[:k-1, 'selected_for_execution'] = 1
         
-        # Get execution summary
+        # Get execution subset
         exec_df = results_sorted[results_sorted['selected_for_execution'] == 1].copy()
         
+        # Calculate summary statistics
         summary = {
             'total_customers': n,
             'capacity': capacity,
@@ -206,7 +252,19 @@ class TwoStagePredictor:
             'phone_count': (exec_df['recommended_channel'] == 'PHONE').sum(),
             'visit_count': (exec_df['recommended_channel'] == 'VISIT').sum(),
             'expected_bookings': exec_df['booking_proba'].sum(),
-            'avg_booking_proba': exec_df['booking_proba'].mean()
+            'avg_booking_proba': exec_df['booking_proba'].mean(),
+            'high_priority_count': (exec_df['priority_level'] == 'HIGH').sum(),
+            'medium_priority_count': (exec_df['priority_level'] == 'MEDIUM').sum(),
+            'low_priority_count': (exec_df['priority_level'] == 'LOW').sum()
         }
+        
+        print("\n" + "="*60)
+        print("CAPACITY FILTERING APPLIED")
+        print("="*60)
+        print(f"Capacity: {capacity*100:.0f}%")
+        print(f"Selected: {summary['selected_count']:,} / {summary['total_customers']:,}")
+        print(f"PHONE: {summary['phone_count']:,} | VISIT: {summary['visit_count']:,}")
+        print(f"Expected bookings: {summary['expected_bookings']:.1f}")
+        print("="*60)
         
         return results_sorted, summary

@@ -1,0 +1,27 @@
+{
+  "threshold": 0.3709,
+  "feature_names": [
+    "buss_unit",
+    "top", 
+    "contract_stage",
+    "obj_tahun",
+    "bpkb_same_name",
+    "dp_principal_ratio",
+    "month_inst",
+    "principal",
+    "marital_stat",
+    "cust_prov",
+    "cust_sex",
+    "grs_dp",
+    "obj_brand",
+    "house_stat",
+    "salary",
+    "no_of_depend",
+    "usia",
+    "inst_salary_ratio",
+    "ocpt_code",
+    "edu_type"
+  ],
+  "model_type": "XGBoost",
+  "stage": "booking_prediction"
+}

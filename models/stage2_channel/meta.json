@@ -1,0 +1,27 @@
+{
+  "threshold": 0.5,
+  "feature_names": [
+    "cust_prov",
+    "buss_unit",
+    "cust_kec",
+    "top",
+    "dp_principal_ratio",
+    "cust_kel",
+    "obj_tahun",
+    "ocpt_code",
+    "house_stat",
+    "edu_type",
+    "salary",
+    "no_of_depend",
+    "month_inst",
+    "marital_stat",
+    "salary_group",
+    "principal",
+    "grs_dp",
+    "inst_salary_ratio",
+    "contract_stage",
+    "bpkb_same_name"
+  ],
+  "model_type": "XGBoost",
+  "stage": "channel_prediction"
+}
