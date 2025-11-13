@@ -93,6 +93,8 @@ def init_session_state():
         st.session_state.preprocessed_data = None
     if 'predictions' not in st.session_state:
         st.session_state.predictions = None
+    if 'customer_ids' not in st.session_state:
+        st.session_state.customer_ids = None
     if 'models_loaded' not in st.session_state:
         st.session_state.models_loaded = False
     if 'preprocessor' not in st.session_state:
@@ -270,6 +272,11 @@ def render_getting_started():
         st.markdown("""
         Your CSV file must contain these columns:
         
+        **Identifiers (at least 1):**
+        - `cust_no` (Customer Number) - **Highly Recommended**
+        - `appl_no` (Application Number) - Optional
+        - `contract_no` (Contract Number) - Optional
+        
         **Demographic (5 columns):**
         - `usia`, `no_of_depend`, `cust_sex`, `marital_stat`, `edu_type`
         
@@ -293,6 +300,9 @@ def render_getting_started():
     st.markdown("### 📥 Download Sample Template")
     
     sample_data = pd.DataFrame({
+        'cust_no': [167210001377, 246230002190, 733240000290],
+        'appl_no': [16725000046, 24625003470, 73325009790],
+        'contract_no': [167900005125, 246000311325, 733000244125],
         'usia': [32, 28, 45],
         'no_of_depend': [2, 1, 3],
         'cust_sex': ['M', 'F', 'M'],
@@ -357,6 +367,20 @@ def render_upload_data():
                 st.metric("Columns", len(df.columns))
             with col3:
                 st.metric("Size", f"{uploaded_file.size / 1024:.1f} KB")
+            
+            # Check for customer IDs
+            id_cols = []
+            if 'cust_no' in df.columns:
+                id_cols.append('cust_no')
+            if 'appl_no' in df.columns:
+                id_cols.append('appl_no')
+            if 'contract_no' in df.columns:
+                id_cols.append('contract_no')
+            
+            if id_cols:
+                st.success(f"✅ Customer IDs found: {', '.join(id_cols)}")
+            else:
+                st.warning("⚠️ No customer ID columns found. Results will not have customer identifiers.")
             
             # Validate data
             st.markdown("### 🔍 Data Validation")
@@ -461,6 +485,18 @@ def run_prediction_pipeline(capacity):
     try:
         df = st.session_state.uploaded_data.copy()
         
+        # Save customer identifiers BEFORE preprocessing
+        id_cols = []
+        if 'cust_no' in df.columns:
+            id_cols.append('cust_no')
+        if 'appl_no' in df.columns:
+            id_cols.append('appl_no')
+        if 'contract_no' in df.columns:
+            id_cols.append('contract_no')
+        
+        customer_ids = df[id_cols].copy() if id_cols else None
+        st.session_state.customer_ids = customer_ids
+        
         # Progress tracking
         progress_bar = st.progress(0)
         status_text = st.empty()
@@ -480,8 +516,12 @@ def run_prediction_pipeline(capacity):
         progress_bar.progress(50)
         
         predictor = st.session_state.predictor
-        # Pass all processed features - predictor will select what it needs
         results = predictor.predict(df_processed)
+        
+        # Add customer IDs back to results
+        if customer_ids is not None:
+            for col in id_cols:
+                results[col] = customer_ids[col].values
         
         progress_bar.progress(66)
         status_text.text("✅ Step 2/3: Prediction complete")
@@ -603,15 +643,33 @@ def render_results():
     # Top recommendations table
     st.markdown("### ⭐ Top 20 High Priority Customers")
     
-    top_20 = results_df.nlargest(20, 'priority_score')[
-        ['booking_proba', 'channel_proba', 'recommended_channel', 'priority_score', 'priority_level']
-    ].reset_index(drop=True)
+    # Select columns to display
+    display_cols = []
     
-    # Format display
+    # Add ID columns if available
+    if 'cust_no' in results_df.columns:
+        display_cols.append('cust_no')
+    if 'appl_no' in results_df.columns:
+        display_cols.append('appl_no')
+    if 'contract_no' in results_df.columns:
+        display_cols.append('contract_no')
+    
+    # Add prediction columns
+    display_cols.extend([
+        'booking_proba', 'channel_proba', 'recommended_channel', 
+        'priority_score', 'priority_level'
+    ])
+    
+    top_20 = results_df.nlargest(20, 'priority_score')[display_cols].reset_index(drop=True)
+    
+    # Format numeric columns
     top_20_display = top_20.copy()
-    top_20_display['booking_proba'] = top_20_display['booking_proba'].apply(lambda x: f"{x:.3f}")
-    top_20_display['channel_proba'] = top_20_display['channel_proba'].apply(lambda x: f"{x:.3f}")
-    top_20_display['priority_score'] = top_20_display['priority_score'].apply(lambda x: f"{x:.3f}")
+    if 'booking_proba' in top_20_display.columns:
+        top_20_display['booking_proba'] = top_20_display['booking_proba'].apply(lambda x: f"{x:.3f}")
+    if 'channel_proba' in top_20_display.columns:
+        top_20_display['channel_proba'] = top_20_display['channel_proba'].apply(lambda x: f"{x:.3f}")
+    if 'priority_score' in top_20_display.columns:
+        top_20_display['priority_score'] = top_20_display['priority_score'].apply(lambda x: f"{x:.3f}")
     
     st.dataframe(
         top_20_display,
@@ -631,6 +689,12 @@ def render_download():
     
     st.success("✅ Results ready for download!")
     
+    # Reorder columns: IDs first, then predictions
+    id_cols = [col for col in results_df.columns if col in ['cust_no', 'appl_no', 'contract_no']]
+    pred_cols = [col for col in results_df.columns if col not in id_cols]
+    ordered_cols = id_cols + pred_cols
+    results_ordered = results_df[ordered_cols]
+    
     # Download options
     st.markdown("### 📥 Download Options")
     
@@ -638,14 +702,14 @@ def render_download():
     
     # Full results
     with col1:
-        st.info("""
+        st.info(f"""
         #### 📄 Full Results
         - All customers
-        - All columns
-        - {} rows
-        """.format(len(results_df)))
+        - With customer IDs
+        - {len(results_ordered):,} rows
+        """)
         
-        csv_full = results_df.to_csv(index=False)
+        csv_full = results_ordered.to_csv(index=False)
         st.download_button(
             label="📥 Download Full Results",
             data=csv_full,
@@ -656,13 +720,13 @@ def render_download():
     
     # High priority only
     with col2:
-        high_priority = results_df[results_df['priority_level'] == 'HIGH']
-        st.info("""
+        high_priority = results_ordered[results_ordered['priority_level'] == 'HIGH']
+        st.info(f"""
         #### ⭐ High Priority Only
         - Priority = HIGH
-        - Immediate action needed
-        - {} rows
-        """.format(len(high_priority)))
+        - With customer IDs
+        - {len(high_priority):,} rows
+        """)
         
         csv_high = high_priority.to_csv(index=False)
         st.download_button(
@@ -675,13 +739,13 @@ def render_download():
     
     # VISIT recommendations
     with col3:
-        visit_recs = results_df[results_df['recommended_channel'] == 'VISIT']
-        st.info("""
+        visit_recs = results_ordered[results_ordered['recommended_channel'] == 'VISIT']
+        st.info(f"""
         #### 🚗 VISIT Recommendations
         - Channel = VISIT
-        - For field sales team
-        - {} rows
-        """.format(len(visit_recs)))
+        - With customer IDs
+        - {len(visit_recs):,} rows
+        """)
         
         csv_visit = visit_recs.to_csv(index=False)
         st.download_button(
@@ -694,24 +758,34 @@ def render_download():
     
     st.markdown("---")
     
-    # Column documentation
-    with st.expander("📋 Column Descriptions"):
-        st.markdown("""
-        | Column | Description |
-        |--------|-------------|
-        | `booking_proba` | Probability customer akan booking (0-1) |
-        | `predicted_booking` | Prediksi: BOOKING / NO_BOOKING |
-        | `channel_proba` | Probability untuk channel VISIT (0-1) |
-        | `recommended_channel` | Rekomendasi: PHONE / VISIT |
-        | `priority_score` | Overall priority score (0-1) |
-        | `priority_level` | Priority level: HIGH / MEDIUM / LOW |
-        | `selected_for_execution` | 1 = Selected for follow-up, 0 = Not selected |
-        """)
+    # Preview of columns in download
+    st.markdown("### 📋 Column Order in Downloaded Files")
+    
+    col_preview = pd.DataFrame({
+        'Position': range(1, len(ordered_cols) + 1),
+        'Column Name': ordered_cols,
+        'Description': [
+            'Customer Number' if col == 'cust_no' else
+            'Application Number' if col == 'appl_no' else
+            'Contract Number' if col == 'contract_no' else
+            'Booking Probability (0-1)' if col == 'booking_proba' else
+            'Predicted Booking Status' if col == 'predicted_booking' else
+            'Channel Probability (0-1)' if col == 'channel_proba' else
+            'Recommended Channel' if col == 'recommended_channel' else
+            'Priority Score (0-1)' if col == 'priority_score' else
+            'Priority Level' if col == 'priority_level' else
+            'Selected for Execution (1=Yes, 0=No)' if col == 'selected_for_execution' else
+            col
+            for col in ordered_cols
+        ]
+    })
+    
+    st.dataframe(col_preview, use_container_width=True, hide_index=True)
     
     # Export statistics
     st.markdown("### 📊 Export Statistics")
     
-    stats = create_summary_stats_cards(results_df)
+    stats = create_summary_stats_cards(results_ordered)
     
     col1, col2, col3 = st.columns(3)
     
